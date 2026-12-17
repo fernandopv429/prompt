@@ -3,11 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
-import { Prompt } from './types';
+import React, { useState, useEffect, useCallback } from 'react';
+import { AgentControlState, Prompt } from './types';
 import PromptEditor from './components/PromptEditor';
 import ContactsManager from './components/ContactsManager';
-import { Database, FileText, Users } from 'lucide-react';
+import { Database, FileText, Power, Users } from 'lucide-react';
 
 type ActiveView = 'prompt' | 'contacts';
 
@@ -15,22 +15,11 @@ export default function App() {
   const [prompt, setPrompt] = useState<Prompt | null>(null);
   const [isDbConfigured, setIsDbConfigured] = useState<boolean | null>(null);
   const [activeView, setActiveView] = useState<ActiveView>('prompt');
+  const [agentControl, setAgentControl] = useState<AgentControlState | null>(null);
+  const [isTogglingAgent, setIsTogglingAgent] = useState(false);
+  const [contactsSyncTick, setContactsSyncTick] = useState(0);
 
-  useEffect(() => {
-    fetch('/api/health')
-      .then((res) => res.json())
-      .then((data) => {
-        setIsDbConfigured(data.hasDatabase);
-        if (data.hasDatabase) {
-          fetchPrompt();
-        }
-      })
-      .catch(() => {
-        setIsDbConfigured(false);
-      });
-  }, []);
-
-  const fetchPrompt = async () => {
+  const fetchPrompt = useCallback(async () => {
     try {
       const res = await fetch('/api/prompt');
       if (res.ok) {
@@ -40,7 +29,58 @@ export default function App() {
     } catch (e) {
       console.error(e);
     }
-  };
+  }, []);
+
+  const fetchAgentControl = useCallback(async () => {
+    try {
+      const res = await fetch('/api/agent-control');
+      if (res.ok) {
+        const data: AgentControlState = await res.json();
+        setAgentControl(data);
+      }
+    } catch (e) {
+      console.error(e);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetch('/api/health')
+      .then((res) => res.json())
+      .then((data) => {
+        setIsDbConfigured(data.hasDatabase);
+        if (data.hasDatabase) {
+          fetchPrompt();
+          fetchAgentControl();
+        }
+      })
+      .catch(() => {
+        setIsDbConfigured(false);
+      });
+  }, [fetchPrompt, fetchAgentControl]);
+
+  const handleToggleAgent = useCallback(
+    async (nextActive: boolean) => {
+      if (isTogglingAgent) return;
+      setIsTogglingAgent(true);
+      try {
+        const res = await fetch('/api/agent-control', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ active: nextActive }),
+        });
+        if (res.ok) {
+          const updated: AgentControlState = await res.json();
+          setAgentControl(updated);
+          setContactsSyncTick((t) => t + 1);
+        }
+      } catch (e) {
+        console.error(e);
+      } finally {
+        setIsTogglingAgent(false);
+      }
+    },
+    [isTogglingAgent]
+  );
 
   if (isDbConfigured === null) {
     return (
@@ -69,37 +109,61 @@ export default function App() {
     );
   }
 
+  const isAgentOn = agentControl ? !agentControl.triggerPresent : false;
+
   return (
     <div className="flex h-screen w-screen bg-slate-50 text-slate-900 font-sans overflow-hidden">
       <nav
         aria-label="Navegação principal"
-        className="w-[72px] shrink-0 bg-white border-r border-slate-200 flex flex-col items-center py-4 space-y-2"
+        className="w-[72px] shrink-0 bg-white border-r border-slate-200 flex flex-col items-center justify-between py-4"
       >
-        <button
-          onClick={() => setActiveView('prompt')}
-          className={`w-14 py-2.5 rounded-lg flex flex-col items-center justify-center space-y-1 text-[11px] font-medium transition-colors ${
-            activeView === 'prompt'
-              ? 'bg-indigo-50 text-indigo-600'
-              : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
-          }`}
-          title="Editor de Prompt"
-        >
-          <FileText className="w-5 h-5" />
-          <span>Prompt</span>
-        </button>
+        <div className="flex flex-col items-center space-y-2">
+          <button
+            onClick={() => setActiveView('prompt')}
+            className={`w-14 py-2.5 rounded-lg flex flex-col items-center justify-center space-y-1 text-[11px] font-medium transition-colors ${
+              activeView === 'prompt'
+                ? 'bg-indigo-50 text-indigo-600'
+                : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
+            }`}
+            title="Editor de Prompt"
+          >
+            <FileText className="w-5 h-5" />
+            <span>Prompt</span>
+          </button>
 
-        <button
-          onClick={() => setActiveView('contacts')}
-          className={`w-14 py-2.5 rounded-lg flex flex-col items-center justify-center space-y-1 text-[11px] font-medium transition-colors ${
-            activeView === 'contacts'
-              ? 'bg-indigo-50 text-indigo-600'
-              : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
-          }`}
-          title="Contatos"
-        >
-          <Users className="w-5 h-5" />
-          <span>Contatos</span>
-        </button>
+          <button
+            onClick={() => setActiveView('contacts')}
+            className={`w-14 py-2.5 rounded-lg flex flex-col items-center justify-center space-y-1 text-[11px] font-medium transition-colors ${
+              activeView === 'contacts'
+                ? 'bg-indigo-50 text-indigo-600'
+                : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
+            }`}
+            title="Contatos"
+          >
+            <Users className="w-5 h-5" />
+            <span>Contatos</span>
+          </button>
+        </div>
+
+        {agentControl && (
+          <button
+            onClick={() => handleToggleAgent(!isAgentOn)}
+            disabled={isTogglingAgent}
+            className={`w-14 py-2.5 rounded-lg flex flex-col items-center justify-center space-y-1 text-[10px] font-semibold transition-colors disabled:opacity-50 border ${
+              agentControl.agentActiveForAll
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                : 'bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100'
+            }`}
+            title={
+              isAgentOn
+                ? `Desativar agente para o público (adiciona ${agentControl.triggerPhoneDigits})`
+                : `Ativar agente para todos (remove ${agentControl.triggerPhoneDigits})`
+            }
+          >
+            <Power className="w-4 h-4" />
+            <span>{agentControl.agentActiveForAll ? 'Ativo' : 'Pausado'}</span>
+          </button>
+        )}
       </nav>
 
       <div className={activeView === 'prompt' ? 'flex flex-1 min-w-0 h-full' : 'hidden'}>
@@ -123,7 +187,13 @@ export default function App() {
 
       {activeView === 'contacts' && (
         <div className="flex flex-1 min-w-0 h-full">
-          <ContactsManager />
+          <ContactsManager
+            agentControl={agentControl}
+            isTogglingAgent={isTogglingAgent}
+            onToggleAgent={handleToggleAgent}
+            onContactsChanged={fetchAgentControl}
+            syncTick={contactsSyncTick}
+          />
         </div>
       )}
     </div>

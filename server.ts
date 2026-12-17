@@ -8,6 +8,16 @@ import {
   MCP_TOOLS,
   registerMcpRoutes,
 } from './mcpServer';
+import {
+  isPandapeConfigured,
+  normalizePhoneDigits,
+  syncContactToPandape,
+} from './pandapeSync';
+import {
+  getAgentControlState,
+  setAgentActive,
+  upsertContactWithSync,
+} from './agentControl';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_PROMPT_LENGTH = 500_000;
@@ -40,6 +50,7 @@ async function initDb() {
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         name TEXT NOT NULL DEFAULT '',
         phone TEXT NOT NULL DEFAULT '',
+        phone_digits TEXT NOT NULL DEFAULT '',
         work_experience TEXT NOT NULL DEFAULT '',
         email TEXT NOT NULL DEFAULT '',
         company TEXT NOT NULL DEFAULT '',
@@ -49,14 +60,28 @@ async function initDb() {
       );
       ALTER TABLE editor_contacts ALTER COLUMN name SET DEFAULT '';
       ALTER TABLE editor_contacts ADD COLUMN IF NOT EXISTS work_experience TEXT NOT NULL DEFAULT '';
+      ALTER TABLE editor_contacts ADD COLUMN IF NOT EXISTS phone_digits TEXT NOT NULL DEFAULT '';
     `);
+
+    const missingDigits = await client.query(
+      "SELECT id, phone FROM editor_contacts WHERE phone_digits = '' AND phone <> ''"
+    );
+    for (const row of missingDigits.rows) {
+      const normalized = normalizePhoneDigits(row.phone);
+      if (normalized) {
+        await client.query('UPDATE editor_contacts SET phone_digits = $1 WHERE id = $2', [
+          normalized,
+          row.id,
+        ]);
+      }
+    }
   } finally {
     client.release();
   }
 }
 
 function parseContactPayload(body: unknown): {
-  data?: { name: string; phone: string; work_experience: string };
+  data?: { name: string; phone: string; phoneDigits: string; work_experience: string };
   error?: string;
 } {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -67,9 +92,10 @@ function parseContactPayload(body: unknown): {
   const phone = typeof raw.phone === 'string' ? raw.phone.trim() : '';
   const work_experience =
     typeof raw.work_experience === 'string' ? raw.work_experience.trim() : '';
-  const digits = phone.replace(/\D/g, '');
+  const rawDigits = phone.replace(/\D/g, '');
+  const phoneDigits = normalizePhoneDigits(phone);
 
-  if (!phone || digits.length < 10 || digits.length > 15) {
+  if (!phone || rawDigits.length < 10 || phoneDigits.length < 10 || phoneDigits.length > 15) {
     return { error: 'Informe um número de telefone válido (com DDD)' };
   }
   if (phone.length > 30) {
@@ -82,7 +108,7 @@ function parseContactPayload(body: unknown): {
     return { error: 'Experiências de trabalho excedem o limite de 3000 caracteres' };
   }
 
-  return { data: { name, phone, work_experience } };
+  return { data: { name, phone, phoneDigits, work_experience } };
 }
 
 // Routes
@@ -90,6 +116,7 @@ app.get('/api/health', (req, res) => {
   res.json({
     hasDatabase: !!process.env.DATABASE_URL,
     hasMcpApiKey: isMcpConfigured(),
+    hasPandapeApiKey: isPandapeConfigured(),
   });
 });
 
@@ -183,7 +210,7 @@ app.delete('/api/prompt_versions/:id', async (req, res) => {
 app.get('/api/contacts', async (req, res) => {
   try {
     const result = await pool.query(
-      'SELECT id, name, phone, work_experience, created_at, updated_at FROM editor_contacts ORDER BY created_at DESC'
+      'SELECT id, name, phone, phone_digits, work_experience, created_at, updated_at FROM editor_contacts ORDER BY updated_at DESC, created_at DESC'
     );
     res.json(result.rows);
   } catch (error) {
@@ -198,15 +225,20 @@ app.post('/api/contacts', async (req, res) => {
     res.status(400).json({ error: parsed.error || 'Invalid payload' });
     return;
   }
-  const { name, phone, work_experience } = parsed.data;
+  const { name, phone, phoneDigits, work_experience } = parsed.data;
   try {
-    const result = await pool.query(
-      `INSERT INTO editor_contacts (name, phone, work_experience)
-       VALUES ($1, $2, $3)
-       RETURNING id, name, phone, work_experience, created_at, updated_at`,
-      [name, phone, work_experience]
-    );
-    res.status(201).json(result.rows[0]);
+    const { contact, alreadyExisted, pandape } = await upsertContactWithSync(pool, {
+      name,
+      phone,
+      phoneDigits,
+      workExperience: work_experience,
+    });
+
+    res.status(alreadyExisted ? 200 : 201).json({
+      ...contact,
+      alreadyExisted,
+      pandape,
+    });
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: 'Internal server error' });
@@ -223,23 +255,64 @@ app.put('/api/contacts/:id', async (req, res) => {
     res.status(400).json({ error: parsed.error || 'Invalid payload' });
     return;
   }
-  const { name, phone, work_experience } = parsed.data;
+  const { name, phone, phoneDigits, work_experience } = parsed.data;
+  const client = await pool.connect();
   try {
-    const result = await pool.query(
-      `UPDATE editor_contacts
-       SET name = $1, phone = $2, work_experience = $3, updated_at = CURRENT_TIMESTAMP
-       WHERE id = $4
-       RETURNING id, name, phone, work_experience, created_at, updated_at`,
-      [name, phone, work_experience, req.params.id]
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [phoneDigits]);
+
+    const current = await client.query(
+      'SELECT id, phone, phone_digits FROM editor_contacts WHERE id = $1',
+      [req.params.id]
     );
-    if (result.rows.length === 0) {
+    if (current.rows.length === 0) {
+      await client.query('ROLLBACK');
       res.status(404).json({ error: 'Contact not found' });
       return;
     }
-    res.json(result.rows[0]);
+
+    const duplicate = await client.query(
+      'SELECT id FROM editor_contacts WHERE phone_digits = $1 AND id <> $2 LIMIT 1',
+      [phoneDigits, req.params.id]
+    );
+    if (duplicate.rows.length > 0) {
+      await client.query('ROLLBACK');
+      res.status(409).json({ error: 'Já existe outro contato salvo com este telefone.' });
+      return;
+    }
+
+    const previousPhoneDigits =
+      current.rows[0].phone_digits || normalizePhoneDigits(current.rows[0].phone);
+
+    const result = await client.query(
+      `UPDATE editor_contacts
+       SET name = $1, phone = $2, phone_digits = $3, work_experience = $4, updated_at = CURRENT_TIMESTAMP
+       WHERE id = $5
+       RETURNING id, name, phone, phone_digits, work_experience, created_at, updated_at`,
+      [name, phone, phoneDigits, work_experience, req.params.id]
+    );
+
+    await client.query('COMMIT');
+    const savedContact = result.rows[0];
+
+    const pandape = await syncContactToPandape({
+      name: savedContact.name,
+      phone: savedContact.phone,
+      phoneDigits,
+      workExperience: savedContact.work_experience,
+      previousPhoneDigits,
+    });
+
+    res.json({
+      ...savedContact,
+      pandape,
+    });
   } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
     console.error(error);
     res.status(500).json({ error: 'Internal server error' });
+  } finally {
+    client.release();
   }
 });
 
@@ -257,6 +330,32 @@ app.delete('/api/contacts/:id', async (req, res) => {
       return;
     }
     res.json({ success: true });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+app.get('/api/agent-control', async (req, res) => {
+  try {
+    const state = await getAgentControlState(pool);
+    res.json(state);
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+app.post('/api/agent-control', async (req, res) => {
+  const { active } = req.body ?? {};
+  if (typeof active !== 'boolean') {
+    res.status(400).json({ error: 'Campo "active" deve ser booleano (true ou false).' });
+    return;
+  }
+
+  try {
+    const state = await setAgentActive(pool, active);
+    res.json(state);
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: 'Internal server error' });

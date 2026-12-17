@@ -1,6 +1,26 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Briefcase, Check, Copy, Pencil, Phone, Plus, Search, Trash2, User, X } from 'lucide-react';
-import { Contact } from '../types';
+import {
+  Briefcase,
+  Check,
+  Copy,
+  Pencil,
+  Phone,
+  Plus,
+  Power,
+  Search,
+  Trash2,
+  User,
+  X,
+} from 'lucide-react';
+import { AgentControlState, Contact, ContactSaveResponse } from '../types';
+
+interface ContactsManagerProps {
+  agentControl: AgentControlState | null;
+  isTogglingAgent: boolean;
+  onToggleAgent: (nextActive: boolean) => Promise<void>;
+  onContactsChanged: () => Promise<void>;
+  syncTick: number;
+}
 
 function formatPhoneMask(rawValue: string): string {
   let digits = rawValue.replace(/\D/g, '');
@@ -32,14 +52,22 @@ function formatPhoneMask(rawValue: string): string {
   return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
 }
 
-export default function ContactsManager() {
+export default function ContactsManager({
+  agentControl,
+  isTogglingAgent,
+  onToggleAgent,
+  onContactsChanged,
+  syncTick,
+}: ContactsManagerProps) {
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [nameInput, setNameInput] = useState('');
   const [phoneInput, setPhoneInput] = useState('');
   const [experienceInput, setExperienceInput] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ type: 'success' | 'warning'; text: string } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [isUpdating, setIsUpdating] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
@@ -65,7 +93,7 @@ export default function ContactsManager() {
 
   useEffect(() => {
     fetchContacts();
-  }, []);
+  }, [syncTick]);
 
   const filteredContacts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -75,13 +103,37 @@ export default function ContactsManager() {
       if (c.name.toLowerCase().includes(q)) return true;
       if (c.phone.toLowerCase().includes(q)) return true;
       if (c.work_experience.toLowerCase().includes(q)) return true;
-      if (qDigits && c.phone.replace(/\D/g, '').includes(qDigits)) return true;
+      if (qDigits && (c.phone_digits || c.phone.replace(/\D/g, '')).includes(qDigits)) return true;
       return false;
     });
   }, [contacts, searchQuery]);
 
+  const showSaveFeedback = (saved: ContactSaveResponse, isEdit: boolean) => {
+    const baseText = isEdit
+      ? 'Contato atualizado'
+      : saved.alreadyExisted
+      ? 'Telefone já cadastrado — contato atualizado sem duplicar'
+      : 'Contato salvo';
+
+    if (saved.pandape?.synced) {
+      setNotice({
+        type: 'success',
+        text: `${baseText} e sincronizado com o Pandapé.`,
+      });
+    } else if (saved.pandape?.error) {
+      setNotice({
+        type: 'warning',
+        text: `${baseText} no banco, mas o Pandapé não sincronizou: ${saved.pandape.error}`,
+      });
+    } else {
+      setNotice({ type: 'success', text: `${baseText}.` });
+    }
+  };
+
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSaving) return;
+
     const digits = phoneInput.replace(/\D/g, '');
     if (digits.length < 10) {
       setError('Informe um telefone completo com DDD.');
@@ -90,6 +142,7 @@ export default function ContactsManager() {
 
     setIsSaving(true);
     setError(null);
+    setNotice(null);
     try {
       const res = await fetch('/api/contacts', {
         method: 'POST',
@@ -107,11 +160,13 @@ export default function ContactsManager() {
         return;
       }
 
-      const saved: Contact = await res.json();
-      setContacts((prev) => [saved, ...prev]);
+      const saved: ContactSaveResponse = await res.json();
+      setContacts((prev) => [saved, ...prev.filter((c) => c.id !== saved.id)]);
       setNameInput('');
       setPhoneInput('');
       setExperienceInput('');
+      showSaveFeedback(saved, false);
+      onContactsChanged();
     } catch (err) {
       console.error(err);
       setError('Erro de conexão ao salvar o contato.');
@@ -127,6 +182,7 @@ export default function ContactsManager() {
     setEditingExperience(contact.work_experience || '');
     setConfirmDeleteId(null);
     setError(null);
+    setNotice(null);
   };
 
   const cancelEdit = () => {
@@ -137,13 +193,17 @@ export default function ContactsManager() {
   };
 
   const saveEdit = async (id: string) => {
+    if (isUpdating) return;
+
     const digits = editingPhone.replace(/\D/g, '');
     if (digits.length < 10) {
       setError('Informe um telefone completo com DDD.');
       return;
     }
 
+    setIsUpdating(true);
     setError(null);
+    setNotice(null);
     try {
       const res = await fetch(`/api/contacts/${id}`, {
         method: 'PUT',
@@ -161,12 +221,16 @@ export default function ContactsManager() {
         return;
       }
 
-      const updated: Contact = await res.json();
+      const updated: ContactSaveResponse = await res.json();
       setContacts((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
       cancelEdit();
+      showSaveFeedback(updated, true);
+      onContactsChanged();
     } catch (err) {
       console.error(err);
       setError('Erro de conexão ao atualizar o contato.');
+    } finally {
+      setIsUpdating(false);
     }
   };
 
@@ -176,6 +240,7 @@ export default function ContactsManager() {
       if (res.ok) {
         setContacts((prev) => prev.filter((c) => c.id !== id));
         setConfirmDeleteId(null);
+        onContactsChanged();
       }
     } catch (err) {
       console.error(err);
@@ -218,6 +283,65 @@ export default function ContactsManager() {
 
       <div className="flex-1 overflow-y-auto p-6 bg-slate-50/50">
         <div className="max-w-2xl mx-auto space-y-5">
+          {agentControl && (
+            <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 flex items-center justify-between gap-4">
+              <div className="flex items-start space-x-3 min-w-0">
+                <div
+                  className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
+                    agentControl.agentActiveForAll
+                      ? 'bg-emerald-50 text-emerald-600'
+                      : 'bg-amber-50 text-amber-600'
+                  }`}
+                >
+                  <Power className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-sm font-semibold text-slate-900">
+                      {agentControl.agentActiveForAll
+                        ? 'Agente de IA ativo para todos'
+                        : agentControl.triggerPresent
+                        ? 'Agente de IA pausado para o público'
+                        : 'Agente de IA restrito a outros contatos'}
+                    </h2>
+                    <span className="font-mono text-[11px] text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
+                      {agentControl.triggerPhoneDigits}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {agentControl.agentActiveForAll
+                      ? 'Nenhum contato na tabela. Ative o modo restrito para adicionar o contato condicional e pausar respostas para o público.'
+                      : agentControl.triggerPresent
+                      ? 'Contato condicional presente na tabela — o agente responde apenas aos contatos listados abaixo.'
+                      : `Contato condicional removido, mas ainda há ${agentControl.otherContactsCount} outro(s) contato(s) restringindo o agente.`}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={!agentControl.triggerPresent}
+                disabled={isTogglingAgent}
+                onClick={() => onToggleAgent(agentControl.triggerPresent)}
+                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 disabled:opacity-50 ${
+                  !agentControl.triggerPresent ? 'bg-emerald-600' : 'bg-slate-300'
+                }`}
+                title={
+                  agentControl.triggerPresent
+                    ? 'Ativar agente (remover contato condicional)'
+                    : 'Desativar agente para o público (adicionar contato condicional)'
+                }
+              >
+                <span
+                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition ${
+                    !agentControl.triggerPresent ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+          )}
+
           <form
             onSubmit={handleAdd}
             className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 space-y-3"
@@ -288,6 +412,25 @@ export default function ContactsManager() {
             </div>
           </form>
 
+          {notice && (
+            <div
+              className={`rounded-lg border px-3.5 py-2.5 text-xs flex items-center justify-between gap-3 ${
+                notice.type === 'success'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-amber-50 border-amber-200 text-amber-800'
+              }`}
+            >
+              <span>{notice.text}</span>
+              <button
+                onClick={() => setNotice(null)}
+                className="opacity-70 hover:opacity-100 shrink-0"
+                aria-label="Fechar aviso"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {isLoading ? (
             <div className="text-center py-10 text-sm text-slate-400">Carregando contatos...</div>
           ) : contacts.length === 0 ? (
@@ -337,16 +480,18 @@ export default function ContactsManager() {
                       <div className="flex items-center justify-end gap-2">
                         <button
                           onClick={cancelEdit}
-                          className="flex items-center space-x-1 px-3 py-1.5 rounded-md text-xs font-medium text-slate-600 hover:bg-slate-100 transition-colors"
+                          disabled={isUpdating}
+                          className="flex items-center space-x-1 px-3 py-1.5 rounded-md text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-50 transition-colors"
                         >
                           <X className="w-3.5 h-3.5" />
                           <span>Cancelar</span>
                         </button>
                         <button
                           onClick={() => saveEdit(contact.id)}
-                          className="px-3 py-1.5 rounded-md bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 transition-colors"
+                          disabled={isUpdating}
+                          className="px-3 py-1.5 rounded-md bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 disabled:opacity-50 transition-colors"
                         >
-                          Salvar
+                          {isUpdating ? 'Salvando...' : 'Salvar'}
                         </button>
                       </div>
                     </div>
@@ -362,11 +507,18 @@ export default function ContactsManager() {
                               </span>
                             </div>
                           )}
-                          <div className="flex items-center space-x-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                             <span className="font-mono text-sm text-slate-700">
                               {contact.phone}
                             </span>
+                            {agentControl &&
+                              (contact.phone_digits === agentControl.triggerPhoneDigits ||
+                                contact.phone.replace(/\D/g, '') === agentControl.triggerPhoneDigits) && (
+                                <span className="text-[10px] font-medium uppercase tracking-wide text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
+                                  Condicional do Agente
+                                </span>
+                              )}
                           </div>
                         </div>
 

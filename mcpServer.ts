@@ -1,6 +1,15 @@
 import crypto from 'node:crypto';
 import type { Express, Request, Response, NextFunction } from 'express';
 import type { Pool } from 'pg';
+import {
+  AGENT_TRIGGER_LOCAL_DIGITS,
+  AGENT_TRIGGER_PHONE_DIGITS,
+  formatPhoneDisplayFromDigits,
+  getAgentControlState,
+  setAgentActive,
+  upsertContactWithSync,
+} from './agentControl';
+import { normalizePhoneDigits } from './pandapeSync';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_PROMPT_LENGTH = 500_000;
@@ -119,6 +128,85 @@ export const MCP_TOOLS = [
         },
       },
       required: ['version_id'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_agent_status',
+    description:
+      'Consulta se o agente de IA está ativado (active: true) ou desativado (active: false), e se está travado para contatos específicos.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'set_agent_active',
+    description:
+      'Ativa (active: true) ou desativa (active: false) o agente de IA.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        active: {
+          type: 'boolean',
+          description: 'true para ativar o agente de IA; false para desativar o agente de IA.',
+        },
+      },
+      required: ['active'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'list_allowed_contacts',
+    description:
+      'Lista os contatos específicos para os quais o agente de IA está travado/autorizado a responder.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'lock_agent_to_contact',
+    description:
+      'Trava o agente de IA para responder apenas a contatos específicos, adicionando ou atualizando um contato autorizado (sem duplicar).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        phone: {
+          type: 'string',
+          description: 'Número de telefone com DDD (ex.: "5511999998888" ou "(11) 99999-8888").',
+        },
+        name: {
+          type: 'string',
+          description: 'Nome da pessoa (opcional).',
+        },
+        work_experience: {
+          type: 'string',
+          description: 'Experiências de trabalho ou perfil do contato (opcional).',
+        },
+      },
+      required: ['phone'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'unlock_agent_contact',
+    description:
+      'Remove um contato específico da lista de contatos travados/autorizados do agente (por telefone ou UUID).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        phone: {
+          type: 'string',
+          description: 'Número de telefone do contato a ser removido.',
+        },
+        contact_id: {
+          type: 'string',
+          description: 'UUID do contato a ser removido.',
+        },
+      },
       additionalProperties: false,
     },
   },
@@ -404,6 +492,145 @@ async function executeTool(
       });
     }
 
+    case 'get_agent_status': {
+      const state = await getAgentControlState(pool);
+      return makeToolSuccess({
+        active: !state.triggerPresent,
+        restricted_to_specific_contacts: state.otherContactsCount > 0,
+        allowed_contacts_count: state.otherContactsCount,
+      });
+    }
+
+    case 'set_agent_active': {
+      const { active } = args;
+      if (typeof active !== 'boolean') {
+        return makeToolError('Invalid argument: "active" must be a boolean (true or false).');
+      }
+
+      const state = await setAgentActive(pool, active);
+      return makeToolSuccess({
+        active: !state.triggerPresent,
+        restricted_to_specific_contacts: state.otherContactsCount > 0,
+        allowed_contacts_count: state.otherContactsCount,
+      });
+    }
+
+    case 'list_allowed_contacts': {
+      const result = await pool.query(
+        `SELECT id, name, phone, phone_digits, work_experience, created_at, updated_at
+         FROM editor_contacts
+         WHERE phone_digits <> $1
+           AND regexp_replace(phone, '\\D', '', 'g') NOT IN ($1, $2)
+         ORDER BY updated_at DESC, created_at DESC`,
+        [AGENT_TRIGGER_PHONE_DIGITS, AGENT_TRIGGER_LOCAL_DIGITS]
+      );
+
+      return makeToolSuccess({
+        restricted_to_specific_contacts: result.rows.length > 0,
+        count: result.rows.length,
+        contacts: result.rows,
+      });
+    }
+
+    case 'lock_agent_to_contact': {
+      const { phone, name, work_experience } = args;
+      if (typeof phone !== 'string' || phone.trim().length === 0) {
+        return makeToolError('Invalid argument: "phone" must be a non-empty string.');
+      }
+      if (name !== undefined && typeof name !== 'string') {
+        return makeToolError('Invalid argument: "name" must be a string.');
+      }
+      if (work_experience !== undefined && typeof work_experience !== 'string') {
+        return makeToolError('Invalid argument: "work_experience" must be a string.');
+      }
+
+      const rawPhone = phone.trim();
+      const rawDigits = rawPhone.replace(/\D/g, '');
+      const phoneDigits = normalizePhoneDigits(rawPhone);
+
+      if (rawDigits.length < 10 || phoneDigits.length < 10 || phoneDigits.length > 15) {
+        return makeToolError('Invalid argument: provide a valid phone number with area code (DDD).');
+      }
+
+      const trimmedName = typeof name === 'string' ? name.trim() : '';
+      const trimmedExperience = typeof work_experience === 'string' ? work_experience.trim() : '';
+      if (trimmedName.length > 200) {
+        return makeToolError('Invalid argument: "name" exceeds 200 characters.');
+      }
+      if (trimmedExperience.length > 3000) {
+        return makeToolError('Invalid argument: "work_experience" exceeds 3000 characters.');
+      }
+
+      const displayPhone = formatPhoneDisplayFromDigits(phoneDigits);
+      const { contact, alreadyExisted, pandape } = await upsertContactWithSync(pool, {
+        name: trimmedName,
+        phone: displayPhone,
+        phoneDigits,
+        workExperience: trimmedExperience,
+      });
+
+      return makeToolSuccess({
+        status: alreadyExisted ? 'updated' : 'added',
+        contact,
+        pandape_synced: pandape.synced,
+      });
+    }
+
+    case 'unlock_agent_contact': {
+      const { phone, contact_id } = args;
+      if (phone === undefined && contact_id === undefined) {
+        return makeToolError('Provide either "phone" or "contact_id" to remove a contact.');
+      }
+
+      let removedCount = 0;
+
+      if (contact_id !== undefined) {
+        if (typeof contact_id !== 'string' || !UUID_REGEX.test(contact_id)) {
+          return makeToolError('Invalid argument: "contact_id" must be a valid UUID.');
+        }
+        const deleted = await pool.query(
+          `DELETE FROM editor_contacts
+           WHERE id = $1
+             AND phone_digits <> $2
+             AND regexp_replace(phone, '\\D', '', 'g') NOT IN ($2, $3)
+           RETURNING id`,
+          [contact_id, AGENT_TRIGGER_PHONE_DIGITS, AGENT_TRIGGER_LOCAL_DIGITS]
+        );
+        removedCount = deleted.rows.length;
+      } else if (phone !== undefined) {
+        if (typeof phone !== 'string' || phone.trim().length === 0) {
+          return makeToolError('Invalid argument: "phone" must be a non-empty string.');
+        }
+        const phoneDigits = normalizePhoneDigits(phone.trim());
+        const localDigits = phoneDigits.startsWith('55') ? phoneDigits.slice(2) : phoneDigits;
+        if (phoneDigits.length < 10 || phoneDigits.length > 15) {
+          return makeToolError('Invalid argument: provide a valid phone number.');
+        }
+        if (phoneDigits === AGENT_TRIGGER_PHONE_DIGITS) {
+          return makeToolError(
+            'Use set_agent_active(active: true/false) to activate or deactivate the agent.'
+          );
+        }
+        const deleted = await pool.query(
+          `DELETE FROM editor_contacts
+           WHERE (phone_digits = $1 OR regexp_replace(phone, '\\D', '', 'g') IN ($1, $2))
+             AND phone_digits <> $3
+             AND regexp_replace(phone, '\\D', '', 'g') NOT IN ($3, $4)
+           RETURNING id`,
+          [phoneDigits, localDigits, AGENT_TRIGGER_PHONE_DIGITS, AGENT_TRIGGER_LOCAL_DIGITS]
+        );
+        removedCount = deleted.rows.length;
+      }
+
+      const state = await getAgentControlState(pool);
+      return makeToolSuccess({
+        removed: removedCount > 0,
+        removed_count: removedCount,
+        restricted_to_specific_contacts: state.otherContactsCount > 0,
+        remaining_allowed_contacts: state.otherContactsCount,
+      });
+    }
+
     default:
       return makeToolError(`Unknown tool: "${name}".`);
   }
@@ -472,7 +699,7 @@ async function handleJsonRpcMessage(
                 version: '1.0.0',
               },
               instructions:
-                'Use get_prompt to read the current prompt, update_prompt to replace the full prompt, patch_prompt for targeted edits, list_prompt_versions to inspect version history, and restore_prompt_version to revert to a previous version.',
+                'Use get_prompt, update_prompt, patch_prompt, list_prompt_versions, and restore_prompt_version to manage the prompt. Use get_agent_status and set_agent_active (active: true/false) to activate or deactivate the AI agent. Use list_allowed_contacts, lock_agent_to_contact, and unlock_agent_contact to restrict the agent to specific contacts.',
             },
           },
         };

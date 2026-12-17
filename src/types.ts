@@ -28,10 +28,34 @@ export interface Contact {
   id: string;
   name: string;
   phone: string;
+  phone_digits?: string;
   work_experience: string;
   created_at: string;
   updated_at: string;
 }
+
+export interface PandapeSyncInfo {
+  synced: boolean;
+  action?: 'created' | 'updated';
+  skipped?: boolean;
+  error?: string;
+}
+
+export interface ContactSaveResponse extends Contact {
+  alreadyExisted?: boolean;
+  pandape?: PandapeSyncInfo;
+}
+
+export interface AgentControlState {
+  triggerPhoneDigits: string;
+  triggerDisplayPhone: string;
+  triggerPresent: boolean;
+  totalContacts: number;
+  otherContactsCount: number;
+  agentActiveForAll: boolean;
+}
+
+
 
 
 

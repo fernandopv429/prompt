@@ -17,6 +17,7 @@ Configure as variáveis abaixo no seu arquivo `.env` local ou nas **Environment 
 | --- | --- | --- |
 | `DATABASE_URL` | Sim | String de conexão PostgreSQL (ex.: `postgres://usuario:senha@host:5432/banco`) |
 | `MCP_API_KEY` | Sim (para usar MCP) | Token secreto exigido no header `Authorization: Bearer <token>` ou `X-API-Key` |
+| `PANDAPE_API_KEY` | Opcional | Chave de API enviada no header `X-API-Key` ao sincronizar contatos com o Pandapé |
 | `PORT` | Não | Porta HTTP do servidor (padrão: `3000`) |
 
 As tabelas `editor_prompts`, `editor_prompt_versions` e `editor_contacts` são criadas automaticamente na inicialização do servidor.
@@ -72,3 +73,8 @@ Exemplo de configuração para clientes MCP:
 - `patch_prompt` — substitui um trecho específico do prompt e grava uma nova versão.
 - `list_prompt_versions` — lista o histórico de versões salvas.
 - `restore_prompt_version` — restaura uma versão anterior pelo UUID.
+- `get_agent_status` — consulta se o agente de IA está ativo (`true`) ou desativado (`false`).
+- `set_agent_active` — ativa (`active: true`) ou desativa (`active: false`) o agente de IA.
+- `list_allowed_contacts` — lista os contatos específicos para os quais o agente está travado.
+- `lock_agent_to_contact` — trava o agente para um contato específico (adicionando/atualizando sem duplicar).
+- `unlock_agent_contact` — remove um contato específico da lista de contatos travados do agente.
