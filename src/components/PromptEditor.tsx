@@ -1,25 +1,59 @@
-import React, { useState, useEffect } from 'react';
-import { Save, History, Clock, Trash2 } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { Save, History, Clock, Trash2, Plug, RefreshCw } from 'lucide-react';
 import { Prompt, PromptVersion } from '../types';
 import { formatDistanceToNow } from 'date-fns';
+import McpModal from './McpModal';
 
 interface PromptEditorProps {
   prompt: Prompt;
   onSaveSuccess: (prompt: Prompt) => void;
+  onRefresh: () => Promise<void>;
 }
 
-export default function PromptEditor({ prompt, onSaveSuccess }: PromptEditorProps) {
+export default function PromptEditor({ prompt, onSaveSuccess, onRefresh }: PromptEditorProps) {
   const [content, setContent] = useState(prompt.latest_content || '');
   const [isSaving, setIsSaving] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [isMcpOpen, setIsMcpOpen] = useState(false);
   const [versions, setVersions] = useState<PromptVersion[]>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+  const lastKnownServerContentRef = useRef(prompt.latest_content || '');
 
-  // Sync initial content if prompt changes
+  // Sync initial content if prompt ID changes
   useEffect(() => {
-    setContent(prompt.latest_content || '');
+    const serverContent = prompt.latest_content || '';
+    setContent(serverContent);
+    lastKnownServerContentRef.current = serverContent;
     setIsHistoryOpen(false);
   }, [prompt.id]);
+
+  // Sync editor content if server content updated externally (e.g. via MCP) and user has no unsaved edits
+  useEffect(() => {
+    const serverContent = prompt.latest_content || '';
+    if (serverContent !== lastKnownServerContentRef.current) {
+      setContent((current) =>
+        current === lastKnownServerContentRef.current ? serverContent : current
+      );
+      lastKnownServerContentRef.current = serverContent;
+      if (isHistoryOpen) {
+        fetchVersions();
+      }
+    }
+  }, [prompt.latest_content]);
+
+  const hasChanges = content !== (prompt.latest_content || '');
+
+  // Silently sync when returning to the tab so MCP updates appear automatically
+  useEffect(() => {
+    const handleFocus = () => {
+      if (!hasChanges) {
+        onRefresh();
+      }
+    };
+    window.addEventListener('focus', handleFocus);
+    return () => window.removeEventListener('focus', handleFocus);
+  }, [hasChanges, onRefresh]);
 
   const fetchVersions = async () => {
     setIsLoadingHistory(true);
@@ -31,6 +65,18 @@ export default function PromptEditor({ prompt, onSaveSuccess }: PromptEditorProp
       }
     } finally {
       setIsLoadingHistory(false);
+    }
+  };
+
+  const handleManualRefresh = async () => {
+    setIsRefreshing(true);
+    try {
+      await onRefresh();
+      if (isHistoryOpen) {
+        await fetchVersions();
+      }
+    } finally {
+      setIsRefreshing(false);
     }
   };
 
@@ -51,6 +97,7 @@ export default function PromptEditor({ prompt, onSaveSuccess }: PromptEditorProp
       });
       if (res.ok) {
         const newVersion = await res.json();
+        lastKnownServerContentRef.current = newVersion.content;
         onSaveSuccess({ ...prompt, latest_content: newVersion.content });
         if (isHistoryOpen) {
           fetchVersions();
@@ -88,8 +135,6 @@ export default function PromptEditor({ prompt, onSaveSuccess }: PromptEditorProp
     }
   };
 
-  const hasChanges = content !== prompt.latest_content;
-
   return (
     <div className="flex h-full w-full">
       <div className="flex-1 flex flex-col min-w-0 bg-white">
@@ -100,7 +145,26 @@ export default function PromptEditor({ prompt, onSaveSuccess }: PromptEditorProp
               {hasChanges ? 'Unsaved changes' : 'All changes saved'}
             </span>
           </div>
-          <div className="flex items-center space-x-3">
+          <div className="flex items-center space-x-2">
+            <button
+              onClick={handleManualRefresh}
+              disabled={isRefreshing}
+              className="p-2 rounded-md text-slate-500 hover:text-slate-800 hover:bg-slate-100 disabled:opacity-50 transition-colors"
+              title="Sync latest version from server"
+              aria-label="Sync latest version"
+            >
+              <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`} />
+            </button>
+            <button
+              onClick={() => setIsMcpOpen(true)}
+              className={`flex items-center space-x-2 px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
+                isMcpOpen ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'
+              }`}
+              title="Conectar IA via MCP"
+            >
+              <Plug className="w-4 h-4" />
+              <span>MCP</span>
+            </button>
             <button
               onClick={toggleHistory}
               className={`flex items-center space-x-2 px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
@@ -184,6 +248,8 @@ export default function PromptEditor({ prompt, onSaveSuccess }: PromptEditorProp
           </div>
         </div>
       )}
+
+      <McpModal isOpen={isMcpOpen} onClose={() => setIsMcpOpen(false)} />
     </div>
   );
 }

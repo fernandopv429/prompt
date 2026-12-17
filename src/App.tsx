@@ -6,11 +6,15 @@
 import React, { useState, useEffect } from 'react';
 import { Prompt } from './types';
 import PromptEditor from './components/PromptEditor';
-import { Database } from 'lucide-react';
+import ContactsManager from './components/ContactsManager';
+import { Database, FileText, Users } from 'lucide-react';
+
+type ActiveView = 'prompt' | 'contacts';
 
 export default function App() {
   const [prompt, setPrompt] = useState<Prompt | null>(null);
   const [isDbConfigured, setIsDbConfigured] = useState<boolean | null>(null);
+  const [activeView, setActiveView] = useState<ActiveView>('prompt');
 
   useEffect(() => {
     fetch('/api/health')
@@ -67,19 +71,59 @@ export default function App() {
 
   return (
     <div className="flex h-screen w-screen bg-slate-50 text-slate-900 font-sans overflow-hidden">
-      {prompt ? (
-        <PromptEditor 
-          prompt={prompt}
-          onSaveSuccess={(updatedPrompt) => {
-            setPrompt(updatedPrompt);
-          }}
-        />
-      ) : (
-        <div className="flex-1 flex flex-col items-center justify-center text-slate-400 space-y-3">
-          <div className="w-12 h-12 bg-slate-100 rounded-full flex items-center justify-center animate-pulse">
-            <Database className="w-5 h-5 text-slate-300" />
+      <nav
+        aria-label="Navegação principal"
+        className="w-[72px] shrink-0 bg-white border-r border-slate-200 flex flex-col items-center py-4 space-y-2"
+      >
+        <button
+          onClick={() => setActiveView('prompt')}
+          className={`w-14 py-2.5 rounded-lg flex flex-col items-center justify-center space-y-1 text-[11px] font-medium transition-colors ${
+            activeView === 'prompt'
+              ? 'bg-indigo-50 text-indigo-600'
+              : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
+          }`}
+          title="Editor de Prompt"
+        >
+          <FileText className="w-5 h-5" />
+          <span>Prompt</span>
+        </button>
+
+        <button
+          onClick={() => setActiveView('contacts')}
+          className={`w-14 py-2.5 rounded-lg flex flex-col items-center justify-center space-y-1 text-[11px] font-medium transition-colors ${
+            activeView === 'contacts'
+              ? 'bg-indigo-50 text-indigo-600'
+              : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
+          }`}
+          title="Contatos"
+        >
+          <Users className="w-5 h-5" />
+          <span>Contatos</span>
+        </button>
+      </nav>
+
+      <div className={activeView === 'prompt' ? 'flex flex-1 min-w-0 h-full' : 'hidden'}>
+        {prompt ? (
+          <PromptEditor
+            prompt={prompt}
+            onSaveSuccess={(updatedPrompt) => {
+              setPrompt(updatedPrompt);
+            }}
+            onRefresh={fetchPrompt}
+          />
+        ) : (
+          <div className="flex-1 flex flex-col items-center justify-center text-slate-400 space-y-3">
+            <div className="w-12 h-12 bg-slate-100 rounded-full flex items-center justify-center animate-pulse">
+              <Database className="w-5 h-5 text-slate-300" />
+            </div>
+            <p>Loading prompt...</p>
           </div>
-          <p>Loading prompt...</p>
+        )}
+      </div>
+
+      {activeView === 'contacts' && (
+        <div className="flex flex-1 min-w-0 h-full">
+          <ContactsManager />
         </div>
       )}
     </div>
