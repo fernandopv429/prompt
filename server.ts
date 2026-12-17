@@ -16,6 +16,7 @@ import {
 import {
   getAgentControlState,
   setAgentActive,
+  setContactDatabaseActive,
   upsertContactWithSync,
 } from './agentControl';
 
@@ -61,6 +62,16 @@ async function initDb() {
       ALTER TABLE editor_contacts ALTER COLUMN name SET DEFAULT '';
       ALTER TABLE editor_contacts ADD COLUMN IF NOT EXISTS work_experience TEXT NOT NULL DEFAULT '';
       ALTER TABLE editor_contacts ADD COLUMN IF NOT EXISTS phone_digits TEXT NOT NULL DEFAULT '';
+
+      CREATE TABLE IF NOT EXISTS editor_contacts_archive (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        name TEXT NOT NULL DEFAULT '',
+        phone TEXT NOT NULL DEFAULT '',
+        phone_digits TEXT NOT NULL DEFAULT '',
+        work_experience TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      );
     `);
 
     const missingDigits = await client.query(
@@ -209,9 +220,14 @@ app.delete('/api/prompt_versions/:id', async (req, res) => {
 // Contacts CRUD routes
 app.get('/api/contacts', async (req, res) => {
   try {
-    const result = await pool.query(
-      'SELECT id, name, phone, phone_digits, work_experience, created_at, updated_at FROM editor_contacts ORDER BY updated_at DESC, created_at DESC'
-    );
+    const result = await pool.query(`
+      SELECT id, name, phone, phone_digits, work_experience, created_at, updated_at, true AS is_active
+      FROM editor_contacts
+      UNION ALL
+      SELECT id, name, phone, phone_digits, work_experience, created_at, updated_at, false AS is_active
+      FROM editor_contacts_archive
+      ORDER BY is_active DESC, updated_at DESC, created_at DESC
+    `);
     res.json(result.rows);
   } catch (error) {
     console.error(error);
@@ -245,6 +261,32 @@ app.post('/api/contacts', async (req, res) => {
   }
 });
 
+app.post('/api/contacts/:id/active', async (req, res) => {
+  if (!UUID_REGEX.test(req.params.id)) {
+    res.status(400).json({ error: 'Invalid contact ID' });
+    return;
+  }
+  const { active } = req.body ?? {};
+  if (typeof active !== 'boolean') {
+    res.status(400).json({ error: 'Campo "active" deve ser booleano (true ou false).' });
+    return;
+  }
+  try {
+    const outcome = await setContactDatabaseActive(pool, req.params.id, active);
+    if (!outcome) {
+      res.status(404).json({ error: 'Contact not found' });
+      return;
+    }
+    res.json({
+      ...outcome.contact,
+      pandape: outcome.pandape,
+    });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
 app.put('/api/contacts/:id', async (req, res) => {
   if (!UUID_REGEX.test(req.params.id)) {
     res.status(400).json({ error: 'Invalid contact ID' });
@@ -261,18 +303,32 @@ app.put('/api/contacts/:id', async (req, res) => {
     await client.query('BEGIN');
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [phoneDigits]);
 
-    const current = await client.query(
+    const currentActive = await client.query(
       'SELECT id, phone, phone_digits FROM editor_contacts WHERE id = $1',
       [req.params.id]
     );
-    if (current.rows.length === 0) {
+    const currentArchived =
+      currentActive.rows.length === 0
+        ? await client.query(
+            'SELECT id, phone, phone_digits FROM editor_contacts_archive WHERE id = $1',
+            [req.params.id]
+          )
+        : { rows: [] };
+
+    const isActiveRecord = currentActive.rows.length > 0;
+    const currentRow = isActiveRecord ? currentActive.rows[0] : currentArchived.rows[0];
+
+    if (!currentRow) {
       await client.query('ROLLBACK');
       res.status(404).json({ error: 'Contact not found' });
       return;
     }
 
     const duplicate = await client.query(
-      'SELECT id FROM editor_contacts WHERE phone_digits = $1 AND id <> $2 LIMIT 1',
+      `SELECT id FROM editor_contacts WHERE phone_digits = $1 AND id <> $2
+       UNION ALL
+       SELECT id FROM editor_contacts_archive WHERE phone_digits = $1 AND id <> $2
+       LIMIT 1`,
       [phoneDigits, req.params.id]
     );
     if (duplicate.rows.length > 0) {
@@ -281,16 +337,25 @@ app.put('/api/contacts/:id', async (req, res) => {
       return;
     }
 
-    const previousPhoneDigits =
-      current.rows[0].phone_digits || normalizePhoneDigits(current.rows[0].phone);
+    const previousPhoneDigits = currentRow.phone_digits || normalizePhoneDigits(currentRow.phone);
 
-    const result = await client.query(
-      `UPDATE editor_contacts
-       SET name = $1, phone = $2, phone_digits = $3, work_experience = $4, updated_at = CURRENT_TIMESTAMP
-       WHERE id = $5
-       RETURNING id, name, phone, phone_digits, work_experience, created_at, updated_at`,
-      [name, phone, phoneDigits, work_experience, req.params.id]
-    );
+    const updateSql = isActiveRecord
+      ? `UPDATE editor_contacts
+         SET name = $1, phone = $2, phone_digits = $3, work_experience = $4, updated_at = CURRENT_TIMESTAMP
+         WHERE id = $5
+         RETURNING id, name, phone, phone_digits, work_experience, created_at, updated_at, true AS is_active`
+      : `UPDATE editor_contacts_archive
+         SET name = $1, phone = $2, phone_digits = $3, work_experience = $4, updated_at = CURRENT_TIMESTAMP
+         WHERE id = $5
+         RETURNING id, name, phone, phone_digits, work_experience, created_at, updated_at, false AS is_active`;
+
+    const result = await client.query(updateSql, [
+      name,
+      phone,
+      phoneDigits,
+      work_experience,
+      req.params.id,
+    ]);
 
     await client.query('COMMIT');
     const savedContact = result.rows[0];
@@ -322,10 +387,11 @@ app.delete('/api/contacts/:id', async (req, res) => {
     return;
   }
   try {
-    const result = await pool.query('DELETE FROM editor_contacts WHERE id = $1 RETURNING id', [
-      req.params.id,
+    const [delActive, delArchived] = await Promise.all([
+      pool.query('DELETE FROM editor_contacts WHERE id = $1 RETURNING id', [req.params.id]),
+      pool.query('DELETE FROM editor_contacts_archive WHERE id = $1 RETURNING id', [req.params.id]),
     ]);
-    if (result.rows.length === 0) {
+    if (delActive.rows.length === 0 && delArchived.rows.length === 0) {
       res.status(404).json({ error: 'Contact not found' });
       return;
     }

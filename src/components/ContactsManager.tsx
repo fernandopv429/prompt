@@ -3,8 +3,10 @@ import {
   Briefcase,
   Check,
   Copy,
+  Pause,
   Pencil,
   Phone,
+  Play,
   Plus,
   Power,
   Search,
@@ -75,6 +77,7 @@ export default function ContactsManager({
   const [editingExperience, setEditingExperience] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [togglingContactId, setTogglingContactId] = useState<string | null>(null);
 
   const fetchContacts = async () => {
     setIsLoading(true);
@@ -107,6 +110,12 @@ export default function ContactsManager({
       return false;
     });
   }, [contacts, searchQuery]);
+
+  const activeContactsCount = useMemo(
+    () => contacts.filter((c) => c.is_active !== false).length,
+    [contacts]
+  );
+  const inactiveContactsCount = contacts.length - activeContactsCount;
 
   const showSaveFeedback = (saved: ContactSaveResponse, isEdit: boolean) => {
     const baseText = isEdit
@@ -247,6 +256,72 @@ export default function ContactsManager({
     }
   };
 
+  const handleToggleContactActive = async (contact: Contact) => {
+    if (togglingContactId) return;
+    const nextActive = contact.is_active === false;
+
+    setTogglingContactId(contact.id);
+    setError(null);
+    setNotice(null);
+    setConfirmDeleteId(null);
+    try {
+      const res = await fetch(`/api/contacts/${contact.id}/active`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ active: nextActive }),
+      });
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => null);
+        setError(errData?.error || 'Não foi possível alterar o status do contato no banco.');
+        return;
+      }
+
+      const updated: ContactSaveResponse = await res.json();
+      setContacts((prev) => {
+        const nextList = prev.map((c) => (c.id === updated.id ? updated : c));
+        return nextList.sort((a, b) => {
+          const aActive = a.is_active !== false ? 1 : 0;
+          const bActive = b.is_active !== false ? 1 : 0;
+          if (aActive !== bActive) return bActive - aActive;
+          return (
+            new Date(b.updated_at || b.created_at).getTime() -
+            new Date(a.updated_at || a.created_at).getTime()
+          );
+        });
+      });
+
+      if (!nextActive) {
+        setNotice({
+          type: 'success',
+          text: 'Contato removido do banco e mantido na tela para ativar depois.',
+        });
+      } else if (updated.pandape?.synced) {
+        setNotice({
+          type: 'success',
+          text: 'Contato ativado novamente no banco e sincronizado com o Pandapé.',
+        });
+      } else if (updated.pandape?.error) {
+        setNotice({
+          type: 'warning',
+          text: `Contato ativado novamente no banco, mas o Pandapé não sincronizou: ${updated.pandape.error}`,
+        });
+      } else {
+        setNotice({
+          type: 'success',
+          text: 'Contato ativado novamente no banco.',
+        });
+      }
+
+      onContactsChanged();
+    } catch (err) {
+      console.error(err);
+      setError('Erro de conexão ao alterar o status do contato.');
+    } finally {
+      setTogglingContactId(null);
+    }
+  };
+
   const handleCopy = async (phone: string, id: string) => {
     try {
       await navigator.clipboard.writeText(phone);
@@ -263,7 +338,11 @@ export default function ContactsManager({
         <div className="flex flex-col">
           <h1 className="text-xl font-semibold text-slate-800">Contatos</h1>
           <span className="text-xs text-slate-400 mt-0.5">
-            {contacts.length === 1 ? '1 contato salvo' : `${contacts.length} contatos salvos`}
+            {inactiveContactsCount > 0
+              ? `${activeContactsCount} no banco · ${inactiveContactsCount} fora do banco`
+              : contacts.length === 1
+              ? '1 contato salvo'
+              : `${contacts.length} contatos salvos`}
           </span>
         </div>
 
@@ -443,149 +522,207 @@ export default function ContactsManager({
             </div>
           ) : (
             <div className="bg-white rounded-xl border border-slate-200 shadow-sm divide-y divide-slate-100 overflow-hidden">
-              {filteredContacts.map((contact) => (
-                <div
-                  key={contact.id}
-                  className="px-4 py-3.5 hover:bg-slate-50/70 transition-colors"
-                >
-                  {editingId === contact.id ? (
-                    <div className="space-y-2.5">
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        <input
-                          type="text"
-                          maxLength={200}
-                          value={editingName}
-                          onChange={(e) => setEditingName(e.target.value)}
-                          placeholder="Nome da pessoa"
-                          className="px-3 py-1.5 rounded-md border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                          autoFocus
+              {filteredContacts.map((contact) => {
+                const isContactActive = contact.is_active !== false;
+                const isTogglingThis = togglingContactId === contact.id;
+                const isTriggerContact =
+                  !!agentControl &&
+                  (contact.phone_digits === agentControl.triggerPhoneDigits ||
+                    contact.phone.replace(/\D/g, '') === agentControl.triggerPhoneDigits);
+
+                return (
+                  <div
+                    key={contact.id}
+                    className={`px-4 py-3.5 transition-colors ${
+                      isContactActive
+                        ? 'hover:bg-slate-50/70'
+                        : 'bg-slate-50/80 hover:bg-slate-100/70'
+                    }`}
+                  >
+                    {editingId === contact.id ? (
+                      <div className="space-y-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <input
+                            type="text"
+                            maxLength={200}
+                            value={editingName}
+                            onChange={(e) => setEditingName(e.target.value)}
+                            placeholder="Nome da pessoa"
+                            className="px-3 py-1.5 rounded-md border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                            autoFocus
+                          />
+                          <input
+                            type="tel"
+                            inputMode="numeric"
+                            value={editingPhone}
+                            onChange={(e) => setEditingPhone(formatPhoneMask(e.target.value))}
+                            placeholder="(11) 99999-9999"
+                            className="px-3 py-1.5 rounded-md border border-indigo-300 font-mono text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                          />
+                        </div>
+                        <textarea
+                          rows={2}
+                          maxLength={3000}
+                          value={editingExperience}
+                          onChange={(e) => setEditingExperience(e.target.value)}
+                          placeholder="Experiências de trabalho"
+                          className="w-full px-3 py-1.5 rounded-md border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 resize-y"
                         />
-                        <input
-                          type="tel"
-                          inputMode="numeric"
-                          value={editingPhone}
-                          onChange={(e) => setEditingPhone(formatPhoneMask(e.target.value))}
-                          placeholder="(11) 99999-9999"
-                          className="px-3 py-1.5 rounded-md border border-indigo-300 font-mono text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                        />
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            onClick={cancelEdit}
+                            disabled={isUpdating}
+                            className="flex items-center space-x-1 px-3 py-1.5 rounded-md text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-50 transition-colors"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                            <span>Cancelar</span>
+                          </button>
+                          <button
+                            onClick={() => saveEdit(contact.id)}
+                            disabled={isUpdating}
+                            className="px-3 py-1.5 rounded-md bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 disabled:opacity-50 transition-colors"
+                          >
+                            {isUpdating ? 'Salvando...' : 'Salvar'}
+                          </button>
+                        </div>
                       </div>
-                      <textarea
-                        rows={2}
-                        maxLength={3000}
-                        value={editingExperience}
-                        onChange={(e) => setEditingExperience(e.target.value)}
-                        placeholder="Experiências de trabalho"
-                        className="w-full px-3 py-1.5 rounded-md border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 resize-y"
-                      />
-                      <div className="flex items-center justify-end gap-2">
-                        <button
-                          onClick={cancelEdit}
-                          disabled={isUpdating}
-                          className="flex items-center space-x-1 px-3 py-1.5 rounded-md text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-50 transition-colors"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                          <span>Cancelar</span>
-                        </button>
-                        <button
-                          onClick={() => saveEdit(contact.id)}
-                          disabled={isUpdating}
-                          className="px-3 py-1.5 rounded-md bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 disabled:opacity-50 transition-colors"
-                        >
-                          {isUpdating ? 'Salvando...' : 'Salvar'}
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="space-y-2">
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0 space-y-1">
-                          {contact.name && (
-                            <div className="flex items-center space-x-2">
-                              <User className="w-4 h-4 text-slate-400 shrink-0" />
-                              <span className="text-sm font-semibold text-slate-900 truncate">
-                                {contact.name}
+                    ) : (
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="min-w-0 space-y-1">
+                            {contact.name && (
+                              <div className="flex items-center space-x-2">
+                                <User className="w-4 h-4 text-slate-400 shrink-0" />
+                                <span
+                                  className={`text-sm font-semibold truncate ${
+                                    isContactActive ? 'text-slate-900' : 'text-slate-500'
+                                  }`}
+                                >
+                                  {contact.name}
+                                </span>
+                              </div>
+                            )}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              <span
+                                className={`font-mono text-sm ${
+                                  isContactActive ? 'text-slate-700' : 'text-slate-500'
+                                }`}
+                              >
+                                {contact.phone}
                               </span>
-                            </div>
-                          )}
-                          <div className="flex flex-wrap items-center gap-2">
-                            <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                            <span className="font-mono text-sm text-slate-700">
-                              {contact.phone}
-                            </span>
-                            {agentControl &&
-                              (contact.phone_digits === agentControl.triggerPhoneDigits ||
-                                contact.phone.replace(/\D/g, '') === agentControl.triggerPhoneDigits) && (
+                              <span
+                                className={`text-[10px] font-medium uppercase tracking-wide px-1.5 py-0.5 rounded border ${
+                                  isContactActive
+                                    ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                                    : 'text-slate-600 bg-slate-200/70 border-slate-300/80'
+                                }`}
+                              >
+                                {isContactActive ? 'No banco' : 'Fora do banco'}
+                              </span>
+                              {isTriggerContact && (
                                 <span className="text-[10px] font-medium uppercase tracking-wide text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
                                   Condicional do Agente
                                 </span>
                               )}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center space-x-1 shrink-0">
+                            {isContactActive ? (
+                              <button
+                                type="button"
+                                onClick={() => handleToggleContactActive(contact)}
+                                disabled={isTogglingThis}
+                                className="flex items-center space-x-1 px-2.5 py-1 rounded-md text-xs font-medium text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200 disabled:opacity-50 transition-colors mr-1"
+                                title="Remover do banco sem apagar da tela"
+                              >
+                                <Pause className="w-3 h-3" />
+                                <span>{isTogglingThis ? 'Removendo...' : 'Remover do banco'}</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleToggleContactActive(contact)}
+                                disabled={isTogglingThis}
+                                className="flex items-center space-x-1 px-2.5 py-1 rounded-md text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 transition-colors mr-1"
+                                title="Ativar contato novamente no banco"
+                              >
+                                <Play className="w-3 h-3" />
+                                <span>{isTogglingThis ? 'Ativando...' : 'Ativar no banco'}</span>
+                              </button>
+                            )}
+
+                            <button
+                              onClick={() => handleCopy(contact.phone, contact.id)}
+                              className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+                              title="Copiar telefone"
+                              aria-label="Copiar telefone"
+                            >
+                              {copiedId === contact.id ? (
+                                <Check className="w-4 h-4 text-emerald-600" />
+                              ) : (
+                                <Copy className="w-4 h-4" />
+                              )}
+                            </button>
+
+                            <button
+                              onClick={() => startEdit(contact)}
+                              className="p-1.5 rounded-md text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors"
+                              title="Editar contato"
+                              aria-label="Editar contato"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+
+                            {confirmDeleteId === contact.id ? (
+                              <div className="flex items-center space-x-1 bg-red-50 border border-red-200 rounded-md px-2 py-0.5">
+                                <button
+                                  onClick={() => handleDelete(contact.id)}
+                                  className="text-xs font-medium text-red-600 hover:text-red-700"
+                                >
+                                  Excluir
+                                </button>
+                                <span className="text-red-300">·</span>
+                                <button
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="text-xs text-slate-500 hover:text-slate-700"
+                                >
+                                  Cancelar
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                onClick={() => setConfirmDeleteId(contact.id)}
+                                className="p-1.5 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors"
+                                title="Excluir da tela e do banco"
+                                aria-label="Excluir da tela e do banco"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
                           </div>
                         </div>
 
-                        <div className="flex items-center space-x-1 shrink-0">
-                          <button
-                            onClick={() => handleCopy(contact.phone, contact.id)}
-                            className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
-                            title="Copiar telefone"
-                            aria-label="Copiar telefone"
+                        {contact.work_experience && (
+                          <div
+                            className={`flex items-start space-x-2 border rounded-lg px-3 py-2 text-xs ${
+                              isContactActive
+                                ? 'bg-slate-50 border-slate-100 text-slate-600'
+                                : 'bg-white/70 border-slate-200/80 text-slate-500'
+                            }`}
                           >
-                            {copiedId === contact.id ? (
-                              <Check className="w-4 h-4 text-emerald-600" />
-                            ) : (
-                              <Copy className="w-4 h-4" />
-                            )}
-                          </button>
-
-                          <button
-                            onClick={() => startEdit(contact)}
-                            className="p-1.5 rounded-md text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors"
-                            title="Editar contato"
-                            aria-label="Editar contato"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-
-                          {confirmDeleteId === contact.id ? (
-                            <div className="flex items-center space-x-1 bg-red-50 border border-red-200 rounded-md px-2 py-0.5">
-                              <button
-                                onClick={() => handleDelete(contact.id)}
-                                className="text-xs font-medium text-red-600 hover:text-red-700"
-                              >
-                                Excluir
-                              </button>
-                              <span className="text-red-300">·</span>
-                              <button
-                                onClick={() => setConfirmDeleteId(null)}
-                                className="text-xs text-slate-500 hover:text-slate-700"
-                              >
-                                Cancelar
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              onClick={() => setConfirmDeleteId(contact.id)}
-                              className="p-1.5 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors"
-                              title="Excluir contato"
-                              aria-label="Excluir contato"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          )}
-                        </div>
+                            <Briefcase className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                            <p className="whitespace-pre-wrap leading-relaxed">
+                              {contact.work_experience}
+                            </p>
+                          </div>
+                        )}
                       </div>
-
-                      {contact.work_experience && (
-                        <div className="flex items-start space-x-2 bg-slate-50 border border-slate-100 rounded-lg px-3 py-2 text-xs text-slate-600">
-                          <Briefcase className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
-                          <p className="whitespace-pre-wrap leading-relaxed">
-                            {contact.work_experience}
-                          </p>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              ))}
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

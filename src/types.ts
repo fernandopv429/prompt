@@ -32,6 +32,7 @@ export interface Contact {
   work_experience: string;
   created_at: string;
   updated_at: string;
+  is_active?: boolean;
 }
 
 export interface PandapeSyncInfo {
