@@ -160,7 +160,7 @@ export const MCP_TOOLS = [
   {
     name: 'list_allowed_contacts',
     description:
-      'Lista os contatos específicos para os quais o agente de IA está travado/autorizado a responder.',
+      'Lista todos os contatos cadastrados/autorizados para os quais o agente de IA está travado para responder.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -170,7 +170,7 @@ export const MCP_TOOLS = [
   {
     name: 'lock_agent_to_contact',
     description:
-      'Trava o agente de IA para responder apenas a contatos específicos, adicionando ou atualizando um contato autorizado (sem duplicar).',
+      'Cria, cadastra, salva ou atualiza um contato (telefone, nome e experiências de trabalho) sem duplicar, sincroniza com o Pandapé e trava o agente de IA para responder apenas aos contatos cadastrados.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -194,7 +194,7 @@ export const MCP_TOOLS = [
   {
     name: 'unlock_agent_contact',
     description:
-      'Remove um contato específico da lista de contatos travados/autorizados do agente (por telefone ou UUID).',
+      'Exclui/remove um contato específico cadastrado (por telefone ou UUID) da lista de contatos autorizados do agente.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -699,7 +699,7 @@ async function handleJsonRpcMessage(
                 version: '1.0.0',
               },
               instructions:
-                'Use get_prompt, update_prompt, patch_prompt, list_prompt_versions, and restore_prompt_version to manage the prompt. Use get_agent_status and set_agent_active (active: true/false) to activate or deactivate the AI agent. Use list_allowed_contacts, lock_agent_to_contact, and unlock_agent_contact to restrict the agent to specific contacts.',
+                'Use get_prompt, update_prompt, patch_prompt, list_prompt_versions, and restore_prompt_version to manage the prompt. Use get_agent_status and set_agent_active (active: true/false) to check, activate, or deactivate the AI agent. Use lock_agent_to_contact to create, save, or update a contact (and lock the agent to specific contacts), list_allowed_contacts to list saved contacts, and unlock_agent_contact to delete/remove a contact.',
             },
           },
         };

@@ -14,73 +14,124 @@ type ActiveView = 'prompt' | 'contacts';
 export default function App() {
   const [prompt, setPrompt] = useState<Prompt | null>(null);
   const [isDbConfigured, setIsDbConfigured] = useState<boolean | null>(null);
+  const [connectionError, setConnectionError] = useState(false);
   const [activeView, setActiveView] = useState<ActiveView>('prompt');
   const [agentControl, setAgentControl] = useState<AgentControlState | null>(null);
   const [isTogglingAgent, setIsTogglingAgent] = useState(false);
   const [contactsSyncTick, setContactsSyncTick] = useState(0);
 
-  const fetchPrompt = useCallback(async () => {
-    try {
-      const res = await fetch('/api/prompt');
-      if (res.ok) {
-        const data = await res.json();
-        setPrompt(data);
+  const fetchWithRetry = useCallback(
+    async (url: string, options?: RequestInit, retries = 3): Promise<Response | null> => {
+      for (let attempt = 0; attempt <= retries; attempt++) {
+        try {
+          const res = await fetch(url, options);
+          return res;
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            return null;
+          }
+          if (attempt < retries) {
+            await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
+          }
+        }
       }
-    } catch (e) {
-      console.error(e);
+      return null;
+    },
+    []
+  );
+
+  const fetchPrompt = useCallback(async () => {
+    const res = await fetchWithRetry('/api/prompt', undefined, 2);
+    if (res && res.ok) {
+      const data = await res.json();
+      setPrompt(data);
     }
-  }, []);
+  }, [fetchWithRetry]);
 
   const fetchAgentControl = useCallback(async () => {
-    try {
-      const res = await fetch('/api/agent-control');
-      if (res.ok) {
-        const data: AgentControlState = await res.json();
-        setAgentControl(data);
-      }
-    } catch (e) {
-      console.error(e);
+    const res = await fetchWithRetry('/api/agent-control', undefined, 2);
+    if (res && res.ok) {
+      const data: AgentControlState = await res.json();
+      setAgentControl(data);
     }
-  }, []);
+  }, [fetchWithRetry]);
+
+  const initializeApp = useCallback(
+    async (signal?: AbortSignal) => {
+      setConnectionError(false);
+      const res = await fetchWithRetry('/api/health', { signal }, 3);
+      if (signal?.aborted) return;
+
+      if (!res || !res.ok) {
+        setConnectionError(true);
+        return;
+      }
+
+      const data = await res.json();
+      if (signal?.aborted) return;
+
+      setIsDbConfigured(Boolean(data.hasDatabase));
+      if (data.hasDatabase) {
+        fetchPrompt();
+        fetchAgentControl();
+      }
+    },
+    [fetchWithRetry, fetchPrompt, fetchAgentControl]
+  );
 
   useEffect(() => {
-    fetch('/api/health')
-      .then((res) => res.json())
-      .then((data) => {
-        setIsDbConfigured(data.hasDatabase);
-        if (data.hasDatabase) {
-          fetchPrompt();
-          fetchAgentControl();
-        }
-      })
-      .catch(() => {
-        setIsDbConfigured(false);
-      });
-  }, [fetchPrompt, fetchAgentControl]);
+    const controller = new AbortController();
+    initializeApp(controller.signal);
+    return () => controller.abort();
+  }, [initializeApp]);
 
   const handleToggleAgent = useCallback(
     async (nextActive: boolean) => {
       if (isTogglingAgent) return;
       setIsTogglingAgent(true);
       try {
-        const res = await fetch('/api/agent-control', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ active: nextActive }),
-        });
-        if (res.ok) {
+        const res = await fetchWithRetry(
+          '/api/agent-control',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ active: nextActive }),
+          },
+          1
+        );
+        if (res && res.ok) {
           const updated: AgentControlState = await res.json();
           setAgentControl(updated);
           setContactsSyncTick((t) => t + 1);
         }
-      } catch (e) {
-        console.error(e);
       } finally {
         setIsTogglingAgent(false);
       }
     },
-    [isTogglingAgent]
+    [isTogglingAgent, fetchWithRetry]
   );
+
+  if (connectionError) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+        <div className="max-w-md w-full bg-white rounded-xl shadow-sm border border-slate-200 p-8 text-center space-y-4">
+          <div className="w-12 h-12 bg-amber-100 text-amber-600 rounded-full flex items-center justify-center mx-auto mb-4">
+            <Database className="w-6 h-6" />
+          </div>
+          <h1 className="text-xl font-bold text-slate-900">Conectando ao servidor</h1>
+          <p className="text-slate-600 text-sm">
+            Não foi possível conectar ao backend agora. Tente novamente em instantes.
+          </p>
+          <button
+            onClick={() => initializeApp()}
+            className="px-4 py-2 bg-slate-900 text-white rounded-md text-sm font-medium hover:bg-slate-800 transition-colors"
+          >
+            Tentar novamente
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (isDbConfigured === null) {
     return (
