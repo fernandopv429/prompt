@@ -28,11 +28,11 @@ export interface Contact {
   id: string;
   name: string;
   phone: string;
-  email: string;
-  company: string;
-  notes: string;
+  work_experience: string;
   created_at: string;
   updated_at: string;
 }
+
+
 
 

@@ -1,47 +1,52 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import {
-  Building2,
-  Check,
-  Copy,
-  Mail,
-  Pencil,
-  Phone,
-  Plus,
-  Search,
-  Trash2,
-  UserPlus,
-  Users,
-  X,
-} from 'lucide-react';
+import { Briefcase, Check, Copy, Pencil, Phone, Plus, Search, Trash2, User, X } from 'lucide-react';
 import { Contact } from '../types';
 
-interface ContactFormState {
-  name: string;
-  phone: string;
-  email: string;
-  company: string;
-  notes: string;
-}
+function formatPhoneMask(rawValue: string): string {
+  let digits = rawValue.replace(/\D/g, '');
+  if (!digits) return '';
 
-const EMPTY_FORM: ContactFormState = {
-  name: '',
-  phone: '',
-  email: '',
-  company: '',
-  notes: '',
-};
+  // Support pasted numbers with Brazil country code (+55)
+  if (digits.length > 11 && digits.startsWith('55')) {
+    digits = digits.slice(0, 13);
+    const ddd = digits.slice(2, 4);
+    const local = digits.slice(4);
+    if (local.length <= 4) {
+      return `+55 (${ddd}) ${local}`;
+    }
+    const splitAt = local.length - 4;
+    return `+55 (${ddd}) ${local.slice(0, splitAt)}-${local.slice(splitAt)}`;
+  }
+
+  digits = digits.slice(0, 11);
+
+  if (digits.length <= 2) {
+    return `(${digits}`;
+  }
+  if (digits.length <= 6) {
+    return `(${digits.slice(0, 2)}) ${digits.slice(2)}`;
+  }
+  if (digits.length <= 10) {
+    return `(${digits.slice(0, 2)}) ${digits.slice(2, 6)}-${digits.slice(6)}`;
+  }
+  return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
+}
 
 export default function ContactsManager() {
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [isModalOpen, setIsModalOpen] = useState(false);
-  const [editingContact, setEditingContact] = useState<Contact | null>(null);
-  const [form, setForm] = useState<ContactFormState>(EMPTY_FORM);
-  const [formError, setFormError] = useState<string | null>(null);
+  const [nameInput, setNameInput] = useState('');
+  const [phoneInput, setPhoneInput] = useState('');
+  const [experienceInput, setExperienceInput] = useState('');
+  const [error, setError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingName, setEditingName] = useState('');
+  const [editingPhone, setEditingPhone] = useState('');
+  const [editingExperience, setEditingExperience] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const fetchContacts = async () => {
     setIsLoading(true);
@@ -62,87 +67,106 @@ export default function ContactsManager() {
     fetchContacts();
   }, []);
 
-  useEffect(() => {
-    if (!isModalOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeModal();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isModalOpen]);
-
   const filteredContacts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const qDigits = q.replace(/\D/g, '');
     if (!q) return contacts;
-    return contacts.filter((c) =>
-      [c.name, c.phone, c.email, c.company, c.notes].some((field) =>
-        field.toLowerCase().includes(q)
-      )
-    );
+    return contacts.filter((c) => {
+      if (c.name.toLowerCase().includes(q)) return true;
+      if (c.phone.toLowerCase().includes(q)) return true;
+      if (c.work_experience.toLowerCase().includes(q)) return true;
+      if (qDigits && c.phone.replace(/\D/g, '').includes(qDigits)) return true;
+      return false;
+    });
   }, [contacts, searchQuery]);
 
-  const openCreateModal = () => {
-    setEditingContact(null);
-    setForm(EMPTY_FORM);
-    setFormError(null);
-    setIsModalOpen(true);
-  };
-
-  const openEditModal = (contact: Contact) => {
-    setEditingContact(contact);
-    setForm({
-      name: contact.name,
-      phone: contact.phone,
-      email: contact.email,
-      company: contact.company,
-      notes: contact.notes,
-    });
-    setFormError(null);
-    setIsModalOpen(true);
-  };
-
-  const closeModal = () => {
-    setIsModalOpen(false);
-    setEditingContact(null);
-    setFormError(null);
-  };
-
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.name.trim()) {
-      setFormError('Informe o nome do contato.');
+    const digits = phoneInput.replace(/\D/g, '');
+    if (digits.length < 10) {
+      setError('Informe um telefone completo com DDD.');
       return;
     }
 
     setIsSaving(true);
-    setFormError(null);
+    setError(null);
     try {
-      const url = editingContact ? `/api/contacts/${editingContact.id}` : '/api/contacts';
-      const method = editingContact ? 'PUT' : 'POST';
-      const res = await fetch(url, {
-        method,
+      const res = await fetch('/api/contacts', {
+        method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(form),
+        body: JSON.stringify({
+          name: nameInput,
+          phone: phoneInput,
+          work_experience: experienceInput,
+        }),
       });
 
       if (!res.ok) {
         const errData = await res.json().catch(() => null);
-        setFormError(errData?.error || 'Não foi possível salvar o contato.');
+        setError(errData?.error || 'Não foi possível salvar o contato.');
         return;
       }
 
       const saved: Contact = await res.json();
-      if (editingContact) {
-        setContacts((prev) => prev.map((c) => (c.id === saved.id ? saved : c)));
-      } else {
-        setContacts((prev) => [saved, ...prev]);
-      }
-      closeModal();
+      setContacts((prev) => [saved, ...prev]);
+      setNameInput('');
+      setPhoneInput('');
+      setExperienceInput('');
     } catch (err) {
       console.error(err);
-      setFormError('Erro de conexão ao salvar o contato.');
+      setError('Erro de conexão ao salvar o contato.');
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const startEdit = (contact: Contact) => {
+    setEditingId(contact.id);
+    setEditingName(contact.name || '');
+    setEditingPhone(formatPhoneMask(contact.phone));
+    setEditingExperience(contact.work_experience || '');
+    setConfirmDeleteId(null);
+    setError(null);
+  };
+
+  const cancelEdit = () => {
+    setEditingId(null);
+    setEditingName('');
+    setEditingPhone('');
+    setEditingExperience('');
+  };
+
+  const saveEdit = async (id: string) => {
+    const digits = editingPhone.replace(/\D/g, '');
+    if (digits.length < 10) {
+      setError('Informe um telefone completo com DDD.');
+      return;
+    }
+
+    setError(null);
+    try {
+      const res = await fetch(`/api/contacts/${id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: editingName,
+          phone: editingPhone,
+          work_experience: editingExperience,
+        }),
+      });
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => null);
+        setError(errData?.error || 'Não foi possível atualizar o contato.');
+        return;
+      }
+
+      const updated: Contact = await res.json();
+      setContacts((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      cancelEdit();
+    } catch (err) {
+      console.error(err);
+      setError('Erro de conexão ao atualizar o contato.');
     }
   };
 
@@ -158,11 +182,11 @@ export default function ContactsManager() {
     }
   };
 
-  const handleCopy = async (value: string, key: string) => {
+  const handleCopy = async (phone: string, id: string) => {
     try {
-      await navigator.clipboard.writeText(value);
-      setCopiedKey(key);
-      setTimeout(() => setCopiedKey(null), 1500);
+      await navigator.clipboard.writeText(phone);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId(null), 1500);
     } catch (err) {
       console.error(err);
     }
@@ -178,291 +202,242 @@ export default function ContactsManager() {
           </span>
         </div>
 
-        <div className="flex items-center space-x-3">
+        {contacts.length > 0 && (
           <div className="relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Buscar contato..."
-              className="pl-9 pr-3 py-1.5 w-56 sm:w-64 rounded-md border border-slate-200 text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 bg-slate-50 focus:bg-white transition-colors"
+              placeholder="Buscar nome, telefone ou experiência..."
+              className="pl-9 pr-3 py-1.5 w-64 sm:w-72 rounded-md border border-slate-200 text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 bg-slate-50 focus:bg-white transition-colors"
             />
           </div>
-          <button
-            onClick={openCreateModal}
-            className="flex items-center space-x-2 px-4 py-1.5 bg-slate-900 text-white rounded-md text-sm font-medium hover:bg-slate-800 transition-colors"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Novo Contato</span>
-          </button>
-        </div>
+        )}
       </header>
 
       <div className="flex-1 overflow-y-auto p-6 bg-slate-50/50">
-        {isLoading ? (
-          <div className="flex items-center justify-center h-64 text-sm text-slate-400">
-            Carregando contatos...
-          </div>
-        ) : contacts.length === 0 ? (
-          <div className="max-w-md mx-auto mt-16 bg-white rounded-xl border border-slate-200 shadow-sm p-8 text-center space-y-4">
-            <div className="w-12 h-12 rounded-full bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto">
-              <Users className="w-6 h-6" />
-            </div>
-            <div className="space-y-1">
-              <h2 className="text-base font-semibold text-slate-900">Nenhum contato cadastrado</h2>
-              <p className="text-sm text-slate-500">
-                Adicione seus contatos para mantê-los salvos diretamente no PostgreSQL.
-              </p>
-            </div>
-            <button
-              onClick={openCreateModal}
-              className="inline-flex items-center space-x-2 px-4 py-2 bg-slate-900 text-white rounded-md text-sm font-medium hover:bg-slate-800 transition-colors"
-            >
-              <UserPlus className="w-4 h-4" />
-              <span>Adicionar Primeiro Contato</span>
-            </button>
-          </div>
-        ) : filteredContacts.length === 0 ? (
-          <div className="text-center py-16 text-sm text-slate-500">
-            Nenhum contato encontrado para "{searchQuery}".
-          </div>
-        ) : (
-          <div className="max-w-5xl mx-auto grid grid-cols-1 md:grid-cols-2 gap-4">
-            {filteredContacts.map((contact) => (
-              <div
-                key={contact.id}
-                className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 flex flex-col justify-between gap-3 hover:border-slate-300 transition-colors"
-              >
-                <div className="space-y-2.5">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <h3 className="text-sm font-semibold text-slate-900 truncate">
-                        {contact.name}
-                      </h3>
-                      {contact.company && (
-                        <div className="flex items-center space-x-1.5 text-xs text-slate-500 mt-0.5">
-                          <Building2 className="w-3.5 h-3.5 shrink-0 text-slate-400" />
-                          <span className="truncate">{contact.company}</span>
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="flex items-center space-x-1 shrink-0">
-                      <button
-                        onClick={() => openEditModal(contact)}
-                        className="p-1.5 rounded-md text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors"
-                        title="Editar contato"
-                        aria-label="Editar contato"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-
-                      {confirmDeleteId === contact.id ? (
-                        <div className="flex items-center space-x-1 bg-red-50 border border-red-200 rounded-md px-2 py-0.5">
-                          <button
-                            onClick={() => handleDelete(contact.id)}
-                            className="text-xs font-medium text-red-600 hover:text-red-700"
-                          >
-                            Excluir
-                          </button>
-                          <span className="text-red-300">·</span>
-                          <button
-                            onClick={() => setConfirmDeleteId(null)}
-                            className="text-xs text-slate-500 hover:text-slate-700"
-                          >
-                            Cancelar
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          onClick={() => setConfirmDeleteId(contact.id)}
-                          className="p-1.5 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors"
-                          title="Excluir contato"
-                          aria-label="Excluir contato"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="space-y-1.5 text-xs text-slate-600">
-                    {contact.phone && (
-                      <div className="flex items-center justify-between gap-2 bg-slate-50 rounded-md px-2.5 py-1.5 border border-slate-100">
-                        <div className="flex items-center space-x-2 min-w-0">
-                          <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                          <span className="font-mono text-slate-700 truncate">{contact.phone}</span>
-                        </div>
-                        <button
-                          onClick={() => handleCopy(contact.phone, `phone-${contact.id}`)}
-                          className="text-slate-400 hover:text-slate-700 shrink-0"
-                          title="Copiar telefone"
-                        >
-                          {copiedKey === `phone-${contact.id}` ? (
-                            <Check className="w-3.5 h-3.5 text-emerald-600" />
-                          ) : (
-                            <Copy className="w-3.5 h-3.5" />
-                          )}
-                        </button>
-                      </div>
-                    )}
-
-                    {contact.email && (
-                      <div className="flex items-center justify-between gap-2 bg-slate-50 rounded-md px-2.5 py-1.5 border border-slate-100">
-                        <div className="flex items-center space-x-2 min-w-0">
-                          <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                          <span className="truncate text-slate-700">{contact.email}</span>
-                        </div>
-                        <button
-                          onClick={() => handleCopy(contact.email, `email-${contact.id}`)}
-                          className="text-slate-400 hover:text-slate-700 shrink-0"
-                          title="Copiar e-mail"
-                        >
-                          {copiedKey === `email-${contact.id}` ? (
-                            <Check className="w-3.5 h-3.5 text-emerald-600" />
-                          ) : (
-                            <Copy className="w-3.5 h-3.5" />
-                          )}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  {contact.notes && (
-                    <p className="text-xs text-slate-500 whitespace-pre-wrap leading-relaxed pt-1 border-t border-slate-100">
-                      {contact.notes}
-                    </p>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {isModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-[1px] p-4"
-          onClick={closeModal}
-        >
-          <div
-            className="w-full max-w-md bg-white rounded-xl border border-slate-200 shadow-xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
+        <div className="max-w-2xl mx-auto space-y-5">
+          <form
+            onSubmit={handleAdd}
+            className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 space-y-3"
           >
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-              <h2 className="text-base font-semibold text-slate-900">
-                {editingContact ? 'Editar Contato' : 'Novo Contato'}
-              </h2>
-              <button
-                onClick={closeModal}
-                className="p-1.5 rounded-md text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors"
-                aria-label="Fechar"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSubmit} className="p-6 space-y-4">
-              {formError && (
-                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
-                  {formError}
-                </div>
-              )}
-
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Nome <span className="text-red-500">*</span>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Nome da pessoa
                 </label>
-                <input
-                  type="text"
-                  required
-                  maxLength={200}
-                  value={form.name}
-                  onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  placeholder="Ex: Maria Silva"
-                  className="w-full px-3 py-2 rounded-md border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
-                  autoFocus
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Telefone / WhatsApp
-                  </label>
+                <div className="relative">
+                  <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
-                    maxLength={50}
-                    value={form.phone}
-                    onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                    placeholder="+55 11 99999-9999"
-                    className="w-full px-3 py-2 rounded-md border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    E-mail
-                  </label>
-                  <input
-                    type="email"
                     maxLength={200}
-                    value={form.email}
-                    onChange={(e) => setForm({ ...form, email: e.target.value })}
-                    placeholder="contato@empresa.com"
-                    className="w-full px-3 py-2 rounded-md border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                    value={nameInput}
+                    onChange={(e) => setNameInput(e.target.value)}
+                    placeholder="Ex: Maria Silva"
+                    className="w-full pl-9 pr-3 py-2 rounded-md border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Empresa
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Telefone <span className="text-red-500">*</span>
                 </label>
-                <input
-                  type="text"
-                  maxLength={200}
-                  value={form.company}
-                  onChange={(e) => setForm({ ...form, company: e.target.value })}
-                  placeholder="Nome da empresa (opcional)"
-                  className="w-full px-3 py-2 rounded-md border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
-                />
+                <div className="relative">
+                  <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="tel"
+                    inputMode="numeric"
+                    value={phoneInput}
+                    onChange={(e) => {
+                      setPhoneInput(formatPhoneMask(e.target.value));
+                      if (error) setError(null);
+                    }}
+                    placeholder="(11) 99999-9999"
+                    className="w-full pl-9 pr-3 py-2 rounded-md border border-slate-200 font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                  />
+                </div>
               </div>
+            </div>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Observações
-                </label>
-                <textarea
-                  rows={3}
-                  maxLength={2000}
-                  value={form.notes}
-                  onChange={(e) => setForm({ ...form, notes: e.target.value })}
-                  placeholder="Notas sobre o contato (opcional)"
-                  className="w-full px-3 py-2 rounded-md border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 resize-none"
-                />
-              </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">
+                Experiências de trabalho
+              </label>
+              <textarea
+                rows={2}
+                maxLength={3000}
+                value={experienceInput}
+                onChange={(e) => setExperienceInput(e.target.value)}
+                placeholder="Ex: Desenvolvedor Full Stack na Empresa X (2022–2025), Analista de Sistemas..."
+                className="w-full px-3 py-2 rounded-md border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 resize-y"
+              />
+            </div>
 
-              <div className="pt-2 flex items-center justify-end space-x-2">
-                <button
-                  type="button"
-                  onClick={closeModal}
-                  className="px-4 py-2 rounded-md text-sm font-medium text-slate-600 hover:bg-slate-100 transition-colors"
+            <div className="flex items-center justify-between gap-3">
+              <div>{error && <p className="text-xs text-red-600">{error}</p>}</div>
+              <button
+                type="submit"
+                disabled={isSaving || !phoneInput}
+                className="flex items-center space-x-1.5 px-4 py-2 bg-slate-900 text-white rounded-md text-sm font-medium hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{isSaving ? 'Salvando...' : 'Adicionar'}</span>
+              </button>
+            </div>
+          </form>
+
+          {isLoading ? (
+            <div className="text-center py-10 text-sm text-slate-400">Carregando contatos...</div>
+          ) : contacts.length === 0 ? (
+            <div className="text-center py-12 text-sm text-slate-400">
+              Nenhum contato cadastrado ainda.
+            </div>
+          ) : filteredContacts.length === 0 ? (
+            <div className="text-center py-10 text-sm text-slate-500">
+              Nenhum contato encontrado para "{searchQuery}".
+            </div>
+          ) : (
+            <div className="bg-white rounded-xl border border-slate-200 shadow-sm divide-y divide-slate-100 overflow-hidden">
+              {filteredContacts.map((contact) => (
+                <div
+                  key={contact.id}
+                  className="px-4 py-3.5 hover:bg-slate-50/70 transition-colors"
                 >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSaving}
-                  className="px-4 py-2 rounded-md text-sm font-medium bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50 transition-colors"
-                >
-                  {isSaving ? 'Salvando...' : editingContact ? 'Salvar Alterações' : 'Adicionar Contato'}
-                </button>
-              </div>
-            </form>
-          </div>
+                  {editingId === contact.id ? (
+                    <div className="space-y-2.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          maxLength={200}
+                          value={editingName}
+                          onChange={(e) => setEditingName(e.target.value)}
+                          placeholder="Nome da pessoa"
+                          className="px-3 py-1.5 rounded-md border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                          autoFocus
+                        />
+                        <input
+                          type="tel"
+                          inputMode="numeric"
+                          value={editingPhone}
+                          onChange={(e) => setEditingPhone(formatPhoneMask(e.target.value))}
+                          placeholder="(11) 99999-9999"
+                          className="px-3 py-1.5 rounded-md border border-indigo-300 font-mono text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                      <textarea
+                        rows={2}
+                        maxLength={3000}
+                        value={editingExperience}
+                        onChange={(e) => setEditingExperience(e.target.value)}
+                        placeholder="Experiências de trabalho"
+                        className="w-full px-3 py-1.5 rounded-md border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 resize-y"
+                      />
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          onClick={cancelEdit}
+                          className="flex items-center space-x-1 px-3 py-1.5 rounded-md text-xs font-medium text-slate-600 hover:bg-slate-100 transition-colors"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          <span>Cancelar</span>
+                        </button>
+                        <button
+                          onClick={() => saveEdit(contact.id)}
+                          className="px-3 py-1.5 rounded-md bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 transition-colors"
+                        >
+                          Salvar
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0 space-y-1">
+                          {contact.name && (
+                            <div className="flex items-center space-x-2">
+                              <User className="w-4 h-4 text-slate-400 shrink-0" />
+                              <span className="text-sm font-semibold text-slate-900 truncate">
+                                {contact.name}
+                              </span>
+                            </div>
+                          )}
+                          <div className="flex items-center space-x-2">
+                            <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <span className="font-mono text-sm text-slate-700">
+                              {contact.phone}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center space-x-1 shrink-0">
+                          <button
+                            onClick={() => handleCopy(contact.phone, contact.id)}
+                            className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+                            title="Copiar telefone"
+                            aria-label="Copiar telefone"
+                          >
+                            {copiedId === contact.id ? (
+                              <Check className="w-4 h-4 text-emerald-600" />
+                            ) : (
+                              <Copy className="w-4 h-4" />
+                            )}
+                          </button>
+
+                          <button
+                            onClick={() => startEdit(contact)}
+                            className="p-1.5 rounded-md text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors"
+                            title="Editar contato"
+                            aria-label="Editar contato"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+
+                          {confirmDeleteId === contact.id ? (
+                            <div className="flex items-center space-x-1 bg-red-50 border border-red-200 rounded-md px-2 py-0.5">
+                              <button
+                                onClick={() => handleDelete(contact.id)}
+                                className="text-xs font-medium text-red-600 hover:text-red-700"
+                              >
+                                Excluir
+                              </button>
+                              <span className="text-red-300">·</span>
+                              <button
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="text-xs text-slate-500 hover:text-slate-700"
+                              >
+                                Cancelar
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              onClick={() => setConfirmDeleteId(contact.id)}
+                              className="p-1.5 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors"
+                              title="Excluir contato"
+                              aria-label="Excluir contato"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {contact.work_experience && (
+                        <div className="flex items-start space-x-2 bg-slate-50 border border-slate-100 rounded-lg px-3 py-2 text-xs text-slate-600">
+                          <Briefcase className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                          <p className="whitespace-pre-wrap leading-relaxed">
+                            {contact.work_experience}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
-      )}
+      </div>
     </div>
   );
 }

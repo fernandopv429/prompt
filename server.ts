@@ -38,14 +38,17 @@ async function initDb() {
 
       CREATE TABLE IF NOT EXISTS editor_contacts (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-        name TEXT NOT NULL,
+        name TEXT NOT NULL DEFAULT '',
         phone TEXT NOT NULL DEFAULT '',
+        work_experience TEXT NOT NULL DEFAULT '',
         email TEXT NOT NULL DEFAULT '',
         company TEXT NOT NULL DEFAULT '',
         notes TEXT NOT NULL DEFAULT '',
         created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
       );
+      ALTER TABLE editor_contacts ALTER COLUMN name SET DEFAULT '';
+      ALTER TABLE editor_contacts ADD COLUMN IF NOT EXISTS work_experience TEXT NOT NULL DEFAULT '';
     `);
   } finally {
     client.release();
@@ -53,39 +56,33 @@ async function initDb() {
 }
 
 function parseContactPayload(body: unknown): {
-  data?: { name: string; phone: string; email: string; company: string; notes: string };
+  data?: { name: string; phone: string; work_experience: string };
   error?: string;
 } {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
-    return { error: 'Invalid contact payload' };
+    return { error: 'Dados de contato inválidos' };
   }
   const raw = body as Record<string, unknown>;
   const name = typeof raw.name === 'string' ? raw.name.trim() : '';
   const phone = typeof raw.phone === 'string' ? raw.phone.trim() : '';
-  const email = typeof raw.email === 'string' ? raw.email.trim() : '';
-  const company = typeof raw.company === 'string' ? raw.company.trim() : '';
-  const notes = typeof raw.notes === 'string' ? raw.notes.trim() : '';
+  const work_experience =
+    typeof raw.work_experience === 'string' ? raw.work_experience.trim() : '';
+  const digits = phone.replace(/\D/g, '');
 
-  if (!name) {
-    return { error: 'Nome é obrigatório' };
+  if (!phone || digits.length < 10 || digits.length > 15) {
+    return { error: 'Informe um número de telefone válido (com DDD)' };
+  }
+  if (phone.length > 30) {
+    return { error: 'Telefone excede o limite permitido' };
   }
   if (name.length > 200) {
     return { error: 'Nome excede o limite de 200 caracteres' };
   }
-  if (phone.length > 50) {
-    return { error: 'Telefone excede o limite de 50 caracteres' };
-  }
-  if (email.length > 200) {
-    return { error: 'E-mail excede o limite de 200 caracteres' };
-  }
-  if (company.length > 200) {
-    return { error: 'Empresa excede o limite de 200 caracteres' };
-  }
-  if (notes.length > 2000) {
-    return { error: 'Observações excedem o limite de 2000 caracteres' };
+  if (work_experience.length > 3000) {
+    return { error: 'Experiências de trabalho excedem o limite de 3000 caracteres' };
   }
 
-  return { data: { name, phone, email, company, notes } };
+  return { data: { name, phone, work_experience } };
 }
 
 // Routes
@@ -186,7 +183,7 @@ app.delete('/api/prompt_versions/:id', async (req, res) => {
 app.get('/api/contacts', async (req, res) => {
   try {
     const result = await pool.query(
-      'SELECT id, name, phone, email, company, notes, created_at, updated_at FROM editor_contacts ORDER BY created_at DESC'
+      'SELECT id, name, phone, work_experience, created_at, updated_at FROM editor_contacts ORDER BY created_at DESC'
     );
     res.json(result.rows);
   } catch (error) {
@@ -201,13 +198,13 @@ app.post('/api/contacts', async (req, res) => {
     res.status(400).json({ error: parsed.error || 'Invalid payload' });
     return;
   }
-  const { name, phone, email, company, notes } = parsed.data;
+  const { name, phone, work_experience } = parsed.data;
   try {
     const result = await pool.query(
-      `INSERT INTO editor_contacts (name, phone, email, company, notes)
-       VALUES ($1, $2, $3, $4, $5)
-       RETURNING id, name, phone, email, company, notes, created_at, updated_at`,
-      [name, phone, email, company, notes]
+      `INSERT INTO editor_contacts (name, phone, work_experience)
+       VALUES ($1, $2, $3)
+       RETURNING id, name, phone, work_experience, created_at, updated_at`,
+      [name, phone, work_experience]
     );
     res.status(201).json(result.rows[0]);
   } catch (error) {
@@ -226,14 +223,14 @@ app.put('/api/contacts/:id', async (req, res) => {
     res.status(400).json({ error: parsed.error || 'Invalid payload' });
     return;
   }
-  const { name, phone, email, company, notes } = parsed.data;
+  const { name, phone, work_experience } = parsed.data;
   try {
     const result = await pool.query(
       `UPDATE editor_contacts
-       SET name = $1, phone = $2, email = $3, company = $4, notes = $5, updated_at = CURRENT_TIMESTAMP
-       WHERE id = $6
-       RETURNING id, name, phone, email, company, notes, created_at, updated_at`,
-      [name, phone, email, company, notes, req.params.id]
+       SET name = $1, phone = $2, work_experience = $3, updated_at = CURRENT_TIMESTAMP
+       WHERE id = $4
+       RETURNING id, name, phone, work_experience, created_at, updated_at`,
+      [name, phone, work_experience, req.params.id]
     );
     if (result.rows.length === 0) {
       res.status(404).json({ error: 'Contact not found' });
